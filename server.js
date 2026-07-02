@@ -1,5 +1,5 @@
 const { existsSync, statSync } = require("node:fs");
-const { resolve, extname } = require("node:path");
+const { extname, relative, resolve } = require("node:path");
 
 const links = new Map();
 const base62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -98,7 +98,8 @@ function serveStatic(pathname) {
   }
 
   const filePath = resolve(publicRoot, relativePath);
-  if (!filePath.startsWith(publicRoot)) {
+  const relativeToRoot = relative(publicRoot, filePath);
+  if (relativeToRoot.startsWith("..") || relativeToRoot === "") {
     return null;
   }
 
