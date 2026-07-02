@@ -1,22 +1,31 @@
 # Snip Backend
 
-Tiny Bun backend for a URL shortener.
+Tiny URL shortener backend built as a single-file Bun server with zero npm dependencies.
 
 ## Run
 
-```sh
+```bash
 bun start
 ```
 
 ## Environment
 
-- `PORT`: server port, defaults to `3000`
-- `BASE_URL`: origin used for `shortUrl` values
-- `RAILWAY_PUBLIC_DOMAIN`: used as `https://<domain>` when `BASE_URL` is unset
-- `PUBLIC_DIR`: optional folder to serve static files from
+- `PORT` (default: `3000`)
+- `BASE_URL` (origin used in generated `shortUrl` values)
+- fallback base URL:
+  - `https://$RAILWAY_PUBLIC_DOMAIN` when set
+  - otherwise `http://localhost:$PORT`
+- `PUBLIC_DIR` (optional): when set, serves static files from this folder
 
 ## API
 
-- `POST /api/links` with `{ "url": "https://example.com" }`
+- `POST /api/links` with `{ "url": "https://..." }`
+  - `201` returns `{ code, url, shortUrl, hits, createdAt }`
+  - `400` for invalid JSON or non-http(s) URL
 - `GET /api/links`
+  - `200` returns all links in the same shape
 - `GET /:code`
+  - `302` redirects to original URL and increments `hits`
+  - `404` when the code is unknown
+
+All responses include open CORS headers and support `OPTIONS` preflight.

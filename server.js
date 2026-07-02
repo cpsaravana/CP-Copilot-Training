@@ -1,136 +1,44 @@
-const { existsSync, statSync } = require("node:fs");
-const { extname, relative, resolve } = require("node:path");
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
 
+const PORT = Number(process.env.PORT) || 3000;
+const PUBLIC_DIR = process.env.PUBLIC_DIR;
+
+function resolveBaseUrl() {
+  if (process.env.BASE_URL) {
+    try {
+      return new URL(process.env.BASE_URL).origin;
+    } catch {
+      return process.env.BASE_URL.replace(/\/$/, "");
+    }
+  }
+
+  if (process.env.RAILWAY_PUBLIC_DOMAIN) {
+    return `https://${process.env.RAILWAY_PUBLIC_DOMAIN}`.replace(/\/$/, "");
+  }
+
+  return `http://localhost:${PORT}`;
+}
+
+const BASE_URL = resolveBaseUrl();
 const links = new Map();
-const base62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-const port = parsePort(process.env.PORT);
-const publicRoot = process.env.PUBLIC_DIR ? resolve(process.env.PUBLIC_DIR) : null;
-const baseUrl = resolveBaseUrl();
+const BASE62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type"
-};
-
-const server = Bun.serve({
-  port,
-  async fetch(request) {
-    const url = new URL(request.url);
-
-    if (request.method === "OPTIONS") {
-      return withCors(new Response(null, { status: 204 }));
-    }
-
-    if (request.method === "POST" && url.pathname === "/api/links") {
-      return createLink(request);
-    }
-
-    if (request.method === "GET" && url.pathname === "/api/links") {
-      return jsonResponse(200, Array.from(links.values()));
-    }
-
-    if (request.method === "GET") {
-      const staticResponse = serveStatic(url.pathname);
-      if (staticResponse) {
-        return withCors(staticResponse);
-      }
-
-      const code = decodeCode(url.pathname);
-      if (code) {
-        const link = links.get(code);
-        if (!link) {
-          return jsonResponse(404, { error: "Not found" });
-        }
-
-        link.hits += 1;
-        return withCors(
-          new Response(null, {
-            status: 302,
-            headers: {
-              Location: link.url
-            }
-          })
-        );
-      }
-    }
-
-    return jsonResponse(404, { error: "Not found" });
+function randomCode(length = 6) {
+  let value = "";
+  for (let i = 0; i < length; i += 1) {
+    const index = Math.floor(Math.random() * BASE62.length);
+    value += BASE62[index];
   }
-});
-
-console.log(`Snip backend listening on ${server.url}`);
-
-async function createLink(request) {
-  let payload;
-
-  try {
-    payload = await request.json();
-  } catch {
-    return jsonResponse(400, { error: "Invalid JSON" });
-  }
-
-  if (!payload || typeof payload.url !== "string" || !isHttpUrl(payload.url)) {
-    return jsonResponse(400, { error: "URL must use http or https" });
-  }
-
-  const code = generateUniqueCode();
-  const record = {
-    code,
-    url: payload.url,
-    shortUrl: new URL(`/${code}`, baseUrl).toString(),
-    hits: 0,
-    createdAt: new Date().toISOString()
-  };
-
-  links.set(code, record);
-  return jsonResponse(201, record);
+  return value;
 }
 
-function serveStatic(pathname) {
-  if (!publicRoot) {
-    return null;
+function createUniqueCode() {
+  let code = randomCode(6);
+  while (links.has(code)) {
+    code = randomCode(6);
   }
-
-  const relativePath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
-  if (!relativePath) {
-    return null;
-  }
-
-  const filePath = resolve(publicRoot, relativePath);
-  const relativeToRoot = relative(publicRoot, filePath);
-  if (relativeToRoot.startsWith("..") || relativeToRoot === "") {
-    return null;
-  }
-
-  if (!existsSync(filePath) || !statSync(filePath).isFile()) {
-    return null;
-  }
-
-  return new Response(Bun.file(filePath), {
-    status: 200,
-    headers: {
-      "Content-Type": contentType(filePath)
-    }
-  });
-}
-
-function decodeCode(pathname) {
-  if (pathname === "/" || pathname.includes("/", 1)) {
-    return null;
-  }
-
-  const code = pathname.slice(1);
-  return /^[0-9A-Za-z]{6}$/.test(code) ? code : null;
-}
-
-function generateUniqueCode() {
-  let code = "";
-
-  do {
-    code = Array.from(crypto.getRandomValues(new Uint8Array(6)), (value) => base62[value % base62.length]).join("");
-  } while (links.has(code));
-
   return code;
 }
 
@@ -143,58 +51,155 @@ function isHttpUrl(value) {
   }
 }
 
-function resolveBaseUrl() {
-  const candidate = process.env.BASE_URL || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : `http://localhost:${port}`);
-  return new URL(candidate).origin;
+function setCorsHeaders(res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
 }
 
-function parsePort(value) {
-  const parsed = Number.parseInt(value ?? "3000", 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : 3000;
+function sendJson(res, statusCode, payload) {
+  setCorsHeaders(res);
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(body);
 }
 
-function jsonResponse(status, payload) {
-  return withCors(
-    new Response(JSON.stringify(payload), {
-      status,
-      headers: {
-        "Content-Type": "application/json"
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = "";
+
+    req.on("data", (chunk) => {
+      data += chunk;
+      if (data.length > 1_000_000) {
+        reject(new Error("Payload too large"));
       }
-    })
-  );
-}
+    });
 
-function withCors(response) {
-  const headers = new Headers(response.headers);
+    req.on("end", () => {
+      try {
+        const parsed = JSON.parse(data || "{}");
+        resolve(parsed);
+      } catch {
+        reject(new Error("Invalid JSON"));
+      }
+    });
 
-  for (const [name, value] of Object.entries(corsHeaders)) {
-    headers.set(name, value);
-  }
-
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers
+    req.on("error", reject);
   });
 }
 
-function contentType(filePath) {
-  switch (extname(filePath).toLowerCase()) {
-    case ".css":
-      return "text/css; charset=utf-8";
-    case ".html":
-      return "text/html; charset=utf-8";
-    case ".js":
-      return "text/javascript; charset=utf-8";
-    case ".json":
-      return "application/json; charset=utf-8";
-    case ".png":
-      return "image/png";
-    case ".svg":
-      return "image/svg+xml";
-    case ".txt":
-      return "text/plain; charset=utf-8";
-    default:
-      return "application/octet-stream";
+function resolveStaticPath(urlPath) {
+  if (!PUBLIC_DIR) {
+    return null;
   }
+
+  const relativePath = urlPath === "/" ? "/index.html" : urlPath;
+  const publicRoot = path.resolve(PUBLIC_DIR);
+  const filePath = path.resolve(path.join(publicRoot, relativePath.replace(/^\/+/, "")));
+
+  if (!filePath.startsWith(publicRoot)) {
+    return null;
+  }
+
+  return filePath;
 }
+
+function contentTypeFor(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".html") return "text/html; charset=utf-8";
+  if (ext === ".css") return "text/css; charset=utf-8";
+  if (ext === ".js") return "application/javascript; charset=utf-8";
+  if (ext === ".json") return "application/json; charset=utf-8";
+  if (ext === ".png") return "image/png";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".svg") return "image/svg+xml";
+  return "application/octet-stream";
+}
+
+function tryServeStatic(req, res, pathname) {
+  if (req.method !== "GET") {
+    return false;
+  }
+
+  const candidate = resolveStaticPath(pathname);
+  if (!candidate || !fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+    return false;
+  }
+
+  setCorsHeaders(res);
+  res.writeHead(200, { "Content-Type": contentTypeFor(candidate) });
+  fs.createReadStream(candidate).pipe(res);
+  return true;
+}
+
+const server = http.createServer(async (req, res) => {
+  const parsedUrl = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  const pathname = parsedUrl.pathname;
+
+  if (req.method === "OPTIONS") {
+    setCorsHeaders(res);
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
+  if (pathname === "/api/links" && req.method === "POST") {
+    try {
+      const body = await readBody(req);
+
+      if (!body || typeof body.url !== "string" || !isHttpUrl(body.url)) {
+        sendJson(res, 400, { error: "url must be a valid http(s) URL" });
+        return;
+      }
+
+      const code = createUniqueCode();
+      const createdAt = new Date().toISOString();
+      const link = {
+        code,
+        url: body.url,
+        shortUrl: `${BASE_URL}/${code}`,
+        hits: 0,
+        createdAt,
+      };
+
+      links.set(code, link);
+      sendJson(res, 201, link);
+      return;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return;
+    }
+  }
+
+  if (pathname === "/api/links" && req.method === "GET") {
+    sendJson(res, 200, Array.from(links.values()));
+    return;
+  }
+
+  if (tryServeStatic(req, res, pathname)) {
+    return;
+  }
+
+  if (req.method === "GET") {
+    const code = pathname.replace(/^\//, "");
+    const link = links.get(code);
+
+    if (!link) {
+      sendJson(res, 404, { error: "not found" });
+      return;
+    }
+
+    link.hits += 1;
+    setCorsHeaders(res);
+    res.writeHead(302, { Location: link.url });
+    res.end();
+    return;
+  }
+
+  sendJson(res, 404, { error: "not found" });
+});
+
+server.listen(PORT, () => {
+  console.log(`Snip backend listening on ${PORT}`);
+  console.log(`Base URL: ${BASE_URL}`);
+});
